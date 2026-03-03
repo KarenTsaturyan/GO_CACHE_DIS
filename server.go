@@ -3,8 +3,10 @@ package godistributedcache
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 )
@@ -36,13 +38,15 @@ func (cs *CacheServer) replicateSet(key, value string) {
 		Value: value,
 	}
 	data, _ := json.Marshal(req)
+	hostname, _ := os.Hostname()
 	for _, peer := range cs.peers {
 		go func(peer string) {
+			cs.displayEvent("REPLICATE->", key, fmt.Sprintf("to %s", peer))
 			client := &http.Client{}
 			req, err := http.NewRequest("POST", peer+"/set", bytes.NewReader(data))
 			if err != nil {
-				log.Printf("Failed to create replication request: %v",
-					err)
+				log.Printf("Failed to create replication request: %v", err)
+				cs.displayEvent("REPLICATE_ERR", key, err.Error())
 				return
 			}
 			req.Header.Set("Content-Type", "application/json")
@@ -50,8 +54,11 @@ func (cs *CacheServer) replicateSet(key, value string) {
 			_, err = client.Do(req)
 			if err != nil {
 				log.Printf("Failed to replicate to peer %s: %v", peer, err)
+				cs.displayEvent("REPLICATE_ERR", key, err.Error())
+				return
 			}
 			log.Println("replication successful to", peer)
+			cs.displayEvent("REPLICATE_OK", key, fmt.Sprintf("to %s (from %s)", peer, hostname))
 		}(peer)
 	}
 }
@@ -67,6 +74,7 @@ func (cs *CacheServer) SetHandler(w http.ResponseWriter, r *http.
 		return
 	}
 	cs.Cache.Set(req.Key, req.Value, 1*time.Hour)
+	cs.displayEvent("SET", req.Key, req.Value)
 	if r.Header.Get(replicationHeader) == "" {
 		go cs.replicateSet(req.Key, req.Value)
 	}
@@ -78,8 +86,18 @@ func (cs *CacheServer) GetHandler(w http.ResponseWriter, r *http.
 	key := r.URL.Query().Get("key")
 	value, found := cs.Cache.Get(key)
 	if !found {
+		cs.displayEvent("GET_MISS", key, "")
 		http.NotFound(w, r)
 		return
 	}
+	cs.displayEvent("GET_HIT", key, value)
 	json.NewEncoder(w).Encode(map[string]string{"value": value})
+}
+
+// displayEvent prints a simple, human-readable event to stdout for easy
+// terminal visualization of cache operations and replication activity.
+func (cs *CacheServer) displayEvent(action, key, info string) {
+	now := time.Now().Format(time.RFC3339)
+	hostname, _ := os.Hostname()
+	fmt.Printf("[%s] %s | node=%s | key=%s | %s\n", now, action, hostname, key, info)
 }
